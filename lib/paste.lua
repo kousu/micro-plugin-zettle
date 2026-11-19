@@ -179,9 +179,40 @@ local function pasteMediaData(baseDir, mime, ext)
 	return mediaLink(filepath.Base(dst))
 end
 
+-- Convert the clipboard's HTML (e.g. rich text copied from a browser, a
+-- word processor or Google Docs) to Markdown, as GitHub and Obsidian do.
+-- Returns the Markdown, or nil to fall back to a plain-text paste.
+local function try_paste_html()
+	local html = clipboard.read("text/html")
+	if html == nil or html == "" then
+		return nil
+	end
+	local ok, md = pcall(function()
+		return require("markdownify").convert(html, {
+			imageHandler = function(src)
+				-- TODO: save data: media beside the note; until then, leave
+				-- them out rather than put the base64 in the note
+				if src:find("^data:") then
+					return nil
+				end
+				return src
+			end,
+		})
+	end)
+	if not ok then
+		micro.Log("zettle: couldn't convert pasted HTML: " .. tostring(md))
+		return nil
+	end
+	if md == "" then
+		return nil
+	end
+	return md
+end
+
 -- Paste the clipboard into `bp`, for prePaste: media data, or media files
--- copied in a file manager, are saved or copied beside the note and linked.
--- Returns whether micro should go on to paste the clipboard's text itself.
+-- copied in a file manager, are saved or copied beside the note and linked,
+-- and rich text (HTML) is pasted as Markdown. Returns whether micro should
+-- go on to paste the clipboard's text itself.
 local function pasteClipboard(bp)
 	-- a read-only note can't take the link, so don't save anything for it
 	if bp.Buf.Type.Readonly then
@@ -213,6 +244,11 @@ local function pasteClipboard(bp)
 		if plain == "" then
 			plain = nil
 		end
+	end
+	local converted = hasHtml and config.GetGlobalOption("zettle.convert-html") and try_paste_html() or nil
+	if converted then
+		insertAtCursors(bp, converted)
+		return false
 	end
 	if plain == nil and clipboard.hasMedia(availableTypes) then
 		local unknown = clipboard.printableMediaType(availableTypes)
