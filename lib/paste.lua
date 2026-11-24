@@ -2,7 +2,6 @@
 
 local micro = import("micro")
 local buffer = import("micro/buffer")
-local shell = import("micro/shell")
 local config = import("micro/config")
 local time = import("time")
 local os = import("os")
@@ -12,6 +11,7 @@ local util = require("zettle.util")
 local base64 = require("zettle.base64")
 local media = require("zettle.media")
 local clipboard = require("zettle.clipboard")
+local downloads = require("zettle.downloads")
 
 -- Build a markdown media link to `filename` in the note's own folder.
 local function mediaLink(filename)
@@ -91,39 +91,24 @@ end
 -- the markdown link; if the copy failed, this shows an error and returns nil.
 local function copyBesideNote(baseDir, path)
 	local filename = filepath.Base(path)
-	local dst = filepath.Join(baseDir, filename)
-
-	-- Only copy if src and dst differ
-	if path ~= dst then
-		local f, pathOrErr = util.createUnique(baseDir, filename)
-		local cerr
-		if f == nil then
-			cerr = pathOrErr
-		else
-			dst = pathOrErr
-			cerr = util.copyInto(path, f)
-			f:Close()
-			if cerr ~= nil then
-				os.Remove(dst)
-			end
-		end
-		if cerr ~= nil then
-			micro.InfoBar():Error("zettle: media copy failed: " .. cerr:gsub("%c", "?"))
-			micro.Log("zettle: media copy failed: " .. cerr)
-			return nil
-		end
-		filename = filepath.Base(dst)
+	if path == filepath.Join(baseDir, filename) then
+		return mediaLink(filename)
 	end
-
-	return mediaLink(filename)
+	local dst, err = util.copyUnique(path, baseDir, filename)
+	if dst == nil then
+		micro.InfoBar():Error("zettle: media copy failed: " .. util.printable(err))
+		micro.Log("zettle: media copy failed: " .. err)
+		return nil
+	end
+	return mediaLink(filepath.Base(dst))
 end
 
 -- Is the copied file at `path` an image, video, audio or PDF, going by its contents?
 -- If it can't be read, shows an error and returns false.
 local function isCopiedMedia(path)
-	local head, err = shell.ExecCommand("head", "-c", "512", path)
-	if err ~= nil then
-		local message = "zettle: couldn't read " .. path:gsub("%c", "?")
+	local head = util.fileHead(path, 512)
+	if head == nil then
+		local message = "zettle: couldn't read " .. util.printable(path)
 		micro.InfoBar():Error(message)
 		micro.Log(message)
 		return false
@@ -227,19 +212,33 @@ local function saveDataMedia(baseDir, url)
 	return "./" .. util.urlEncode(name)
 end
 
--- Convert pasted HTML to Markdown. `source` is the page it was copied
--- from (or only its site), if known.
-local function convertHtml(baseDir, html, source)
+-- Convert pasted HTML to Markdown, adding the media to download to `remoteMedia`.
+-- `source` is the page it was copied from (or only its site), if known.
+local function convertHtml(baseDir, html, source, remoteMedia)
+	local download = config.GetGlobalOption("zettle.download-media")
 	return require("markdownify").convert(html, {
 		-- links within the copied page go to its headings in the note, and
 		-- its footnotes are kept
 		source = source,
 		anchor = util.slugify,
-		imageHandler = function(src)
+		imageHandler = function(src, _, title)
 			-- media embedded in the HTML are saved beside the note,
 			-- rather than putting their base64 in it
 			if src:find("^data:") then
 				return saveDataMedia(baseDir, src)
+			end
+			-- links that markdownify would wrap in <> can't be found to swap later
+			if download and src:find("^https?://") and not src:find("[%s()<>]") then
+				local downloaded = downloads.downloadedLink(src, baseDir)
+				if downloaded then
+					return downloaded
+				end
+				if #remoteMedia >= downloads.MAX_DOWNLOADS_PER_PASTE then
+					return src
+				end
+				local marker = downloads.newMarker()
+				remoteMedia[#remoteMedia + 1] = { url = src, marker = marker, title = title }
+				return src, nil, marker
 			end
 			return src
 		end,
@@ -259,11 +258,15 @@ local function pasteHtml(bp, baseDir, html, plain, source)
 			micro.InfoBar():Message("zettle: rich text paste cancelled")
 			return
 		end
-		local ok, md = pcall(convertHtml, baseDir, html, source)
+		-- downloaded once their links are in the note
+		local remoteMedia = {}
+		local ok, md = pcall(convertHtml, baseDir, html, source, remoteMedia)
 		if not ok then
 			micro.Log("zettle: couldn't convert pasted HTML: " .. tostring(md))
 		end
 		if not ok or md == nil or md == "" then
+			-- the fallback text doesn't have this paste's media links
+			remoteMedia = {}
 			md = plain or ""
 			if md == "" then
 				micro.InfoBar():Error("zettle: could not convert the clipboard's HTML")
@@ -273,6 +276,7 @@ local function pasteHtml(bp, baseDir, html, plain, source)
 		if not insertAtCursors(bp, md) then
 			return
 		end
+		downloads.queueDownloads(buf, baseDir, remoteMedia)
 		micro.InfoBar():Message("zettle: pasted rich text")
 	end)
 end
