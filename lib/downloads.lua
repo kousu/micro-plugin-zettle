@@ -22,7 +22,7 @@ local media = require("zettle.media")
 local MAX_DOWNLOADS = 4 -- at once
 local MAX_DOWNLOADS_PER_PASTE = 50
 
--- downloads[url] = { state = "pending", waiters = { { buf =, baseDir =, marker =, title = }, ... }, baseDir = ... }
+-- downloads[url] = { state = "pending", waiters = { { buf =, baseDir =, marker =, title = }, ... }, baseDir = ..., referer = ... }
 --               or { state = "done", path = ..., baseDir = ... }
 -- Failed downloads are forgotten, so pasting the URL again retries.
 local downloads = {}
@@ -239,6 +239,9 @@ local function startDownload(url)
 	local noop = function() end
 	local args = {
 		"-fsL",
+		-- ";auto" alone sends no Referer except on redirects
+		"-e",
+		(entry.referer or "") .. ";auto",
 		"--connect-timeout",
 		"10",
 		"--max-time",
@@ -271,6 +274,17 @@ startDownloads = function()
 	end
 end
 
+-- The Referer to send when downloading `url`: the page it was copied from,
+-- if known, else the media's own site. Hotlink protection usually only
+-- checks that the Referer is from the same site.
+local function downloadReferer(url, pageUrl)
+	if pageUrl then
+		return pageUrl
+	end
+	local origin = url:match("^(https?://[^/?#]+)")
+	return origin and origin .. "/" or nil
+end
+
 -- Start any queued downloads.
 local function startQueuedDownloads()
 	if #queue == 0 then
@@ -298,7 +312,7 @@ end
 -- Download the media in `items`, { url =, marker =, title = }, whose marked
 -- links have just been pasted into `buf`, to `baseDir`. Each link is swapped
 -- for the local file when it's ready, or restored if the download fails.
-local function queueDownloads(buf, baseDir, items)
+local function queueDownloads(buf, baseDir, items, pageUrl)
 	for _, item in ipairs(items) do
 		local waiter = { buf = buf, baseDir = baseDir, marker = item.marker, title = item.title }
 		local entry = downloads[item.url]
@@ -310,6 +324,7 @@ local function queueDownloads(buf, baseDir, items)
 				state = "pending",
 				waiters = { waiter },
 				baseDir = baseDir,
+				referer = downloadReferer(item.url, pageUrl),
 			}
 			queue[#queue + 1] = item.url
 		end

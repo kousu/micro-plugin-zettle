@@ -120,6 +120,10 @@ again, and pasting the same media into a note in another folder gives it its
 own copy. If a link is edited away before its download finishes, the file
 is still kept.
 
+Like a browser, each download tells the site the page the text was copied
+from (without its `#fragment`), which some sites require before they'll
+serve an image.
+
 To paste rich text as plain text instead:
 
 ```
