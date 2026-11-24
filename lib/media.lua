@@ -1,36 +1,5 @@
 -- Which image, video, audio and PDF formats zettle saves, and how to recognize them.
 
-local EXTENSIONS = {
-	png = true,
-	jpg = true,
-	jpeg = true,
-	gif = true,
-	webp = true,
-	svg = true,
-	bmp = true,
-	tiff = true,
-	tif = true,
-	ico = true,
-	avif = true,
-	heic = true,
-	jxl = true,
-	-- video
-	mp4 = true,
-	webm = true,
-	mkv = true,
-	avi = true,
-	mov = true,
-	-- audio
-	m4a = true,
-	mp3 = true,
-	ogg = true,
-	opus = true,
-	wav = true,
-	flac = true,
-	-- documents
-	pdf = true,
-}
-
 -- Mimetypes we can save, in lowercase, in order of preference, with their file
 -- extensions and the signature (see `signature`) that their contents must have.
 -- This is an allowlist: pasted content chooses its mimetype, so saving unlisted
@@ -78,6 +47,12 @@ local MEDIA_MIMETYPES = {
 	{ "application/pdf", "pdf", "pdf" },
 	{ "application/x-pdf", "pdf", "pdf" },
 }
+
+-- The file extensions of the formats we save, in lowercase, as a set.
+local EXTENSIONS = { jpeg = true, tif = true }
+for _, m in ipairs(MEDIA_MIMETYPES) do
+	EXTENSIONS[m[2]] = true
+end
 
 local function lookup(mime)
 	for _, m in ipairs(MEDIA_MIMETYPES) do
