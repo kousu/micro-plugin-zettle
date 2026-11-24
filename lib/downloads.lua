@@ -204,6 +204,7 @@ local function saveDownload(url, partPath, report)
 	if
 		not (status == "200" and exitCode == "0" and mime and media.looksLike(mime, util.fileHead(partPath, 512) or ""))
 	then
+		micro.Log(("zettle: curl reported for %s: %s"):format(url, report))
 		return nil, downloadFailure(status, exitCode, mime, message or "")
 	end
 	local baseDir = downloads[url].baseDir
@@ -254,6 +255,12 @@ local function startDownload(url)
 		"\n%{http_code}\t%{exitcode}\t%{content_type}\t%{errormsg}",
 		url,
 	}
+	-- quoted for a POSIX shell, so the command can be copied from the log
+	local quoted = {}
+	for i, arg in ipairs(args) do
+		quoted[i] = arg:find("^[%w%-%./:=_,@%%+]+$") and arg or ("'" .. arg:gsub("'", "'\\''") .. "'")
+	end
+	micro.Log("zettle: curl " .. table.concat(quoted, " "))
 	shell.JobSpawn("curl", args, noop, noop, function(output)
 		running = running - 1
 		local file, reason = saveDownload(url, partPath, (output or ""):match("([^\n]*)\n?$"))
