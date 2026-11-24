@@ -29,7 +29,7 @@ local function refuseBinary(text)
 end
 
 -- Insert the link `link` at the cursor, unless making it failed (it's
--- nil or false). Returns false, to cancel micro's own paste.
+-- nil). Returns false, to cancel micro's own paste.
 local function pasteLink(bp, link)
 	if link then
 		bp.Buf.EventHandler:Insert(buffer.Loc(bp.Cursor.X, bp.Cursor.Y), link)
@@ -101,13 +101,13 @@ local function pasteCopiedLocations(baseDir, items)
 end
 
 -- Save clipboard media of type `mime` into baseDir as pasted_<kind>_<timestamp>.<ext>.
--- Returns the markdown link, or false on error.
-local function try_paste_media_data(baseDir, mime, ext)
+-- Returns the markdown link; on error, shows it and returns nil.
+local function pasteMediaData(baseDir, mime, ext)
 	local data = clipboard.read(mime)
 	if data == nil or not media.looksLike(mime:lower(), data) then
 		micro.InfoBar():Error("zettle: could not read " .. mime .. " from the clipboard")
 		micro.Log("zettle: could not read " .. mime .. " from the clipboard")
-		return false
+		return nil
 	end
 
 	local kind = mime:match("^(video)/")
@@ -118,23 +118,23 @@ local function try_paste_media_data(baseDir, mime, ext)
 	local f, dst = util.createUnique(baseDir, name)
 	if f == nil then
 		micro.InfoBar():Error("zettle: " .. dst)
-		return false
+		return nil
 	end
 	local _, werr = f:WriteString(data)
 	f:Close()
 	if werr ~= nil then
 		os.Remove(dst)
 		micro.InfoBar():Error("zettle: " .. werr:Error())
-		return false
+		return nil
 	end
 
 	micro.InfoBar():Message("zettle: saved " .. filepath.Base(dst))
 	return mediaLink(filepath.Base(dst))
 end
 
--- prePaste intercepts pastes of media, either as media data or as media file
--- paths: it saves or copies the media into the current buffer's directory and
--- inserts a markdown media link instead.
+-- Paste the clipboard into `bp`, for prePaste: media data, or media files
+-- copied in a file manager, are saved or copied beside the note and linked.
+-- Returns whether micro should go on to paste the clipboard's text itself.
 local function pasteClipboard(bp)
 	-- a read-only note can't take the link, so don't save anything for it
 	if bp.Buf.Type.Readonly then
@@ -144,8 +144,6 @@ local function pasteClipboard(bp)
 	if config.GetGlobalOption("clipboard") ~= "external" then
 		return true
 	end
-	-- handles pastes from the internal micro Ctrl-V keybind
-	-- micro:Log("zettle: prePaste on " .. tostring(bp.Buf))
 	local baseDir = filepath.Dir(bp.Buf.AbsPath)
 	local availableTypes = clipboard.availableTypes()
 
@@ -156,7 +154,7 @@ local function pasteClipboard(bp)
 		return pasteLink(bp, pasteCopiedLocations(baseDir, copied))
 	elseif mime then
 		-- media, e.g. "Copy Image" in a browser, or a screenshot
-		return pasteLink(bp, try_paste_media_data(baseDir, mime, ext))
+		return pasteLink(bp, pasteMediaData(baseDir, mime, ext))
 	end
 
 	-- no media we can save, so look for text
