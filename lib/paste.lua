@@ -28,6 +28,15 @@ local function refuseBinary(text)
 	return false
 end
 
+-- Insert the link `link` at the cursor, unless making it failed (it's
+-- nil or false). Returns false, to cancel micro's own paste.
+local function pasteLink(bp, link)
+	if link then
+		bp.Buf.EventHandler:Insert(buffer.Loc(bp.Cursor.X, bp.Cursor.Y), link)
+	end
+	return false
+end
+
 -- Copy the file at `path` beside the note, unless it's already there. Returns
 -- the markdown link; if the copy failed, this shows an error and returns nil.
 local function copyBesideNote(baseDir, path)
@@ -140,52 +149,39 @@ local function pasteClipboard(bp)
 	local baseDir = filepath.Dir(bp.Buf.AbsPath)
 	local availableTypes = clipboard.availableTypes()
 
-	local replacement
 	local mime, ext = media.selectType(availableTypes)
 	local copied = availableTypes["text/uri-list"] and clipboard.copiedLocations()
 	if copied and #copied > 0 then
 		-- files copied in a file manager
-		replacement = pasteCopiedLocations(baseDir, copied)
+		return pasteLink(bp, pasteCopiedLocations(baseDir, copied))
 	elseif mime then
 		-- media, e.g. "Copy Image" in a browser, or a screenshot
-		replacement = try_paste_media_data(baseDir, mime, ext)
-	else
-		-- no media we can save, so look for text
-		local hasHtml = availableTypes["text/html"] ~= nil
-		-- (asking a clipboard with no plain text for text can return its media or HTML)
-		local plain
-		if clipboard.hasPlainText(availableTypes) or not (hasHtml or clipboard.hasMedia(availableTypes)) then
-			plain = clipboard.read()
-			if plain == "" then
-				plain = nil
-			end
-		end
-		if plain == nil and clipboard.hasMedia(availableTypes) then
-			local unknown = clipboard.printableMediaType(availableTypes)
-			micro.InfoBar():Error("zettle: refusing to paste unknown media type" .. (unknown and " " .. unknown or ""))
-			return false
-		elseif plain == nil and hasHtml then
-			micro.InfoBar():Error("zettle: refusing to paste HTML with no plain text")
-			return false
-		end
-		if refuseBinary(plain) then
-			return false
-		end
+		return pasteLink(bp, try_paste_media_data(baseDir, mime, ext))
 	end
 
-	if replacement ~= nil then
-		if replacement == false then
-			-- ERROR
-			return false
+	-- no media we can save, so look for text
+	local hasHtml = availableTypes["text/html"] ~= nil
+	-- (asking a clipboard with no plain text for text can return its media or HTML)
+	local plain
+	if clipboard.hasPlainText(availableTypes) or not (hasHtml or clipboard.hasMedia(availableTypes)) then
+		plain = clipboard.read()
+		if plain == "" then
+			plain = nil
 		end
-		-- Cancel the default paste and insert the link ourselves
-		local start = buffer.Loc(bp.Cursor.X, bp.Cursor.Y)
-		bp.Buf.EventHandler:Insert(start, replacement)
-		-- bp.Cursor:GotoLoc(start + #replacement)
-		return false
-	else
-		return true
 	end
+	if plain == nil and clipboard.hasMedia(availableTypes) then
+		local unknown = clipboard.printableMediaType(availableTypes)
+		micro.InfoBar():Error("zettle: refusing to paste unknown media type" .. (unknown and " " .. unknown or ""))
+		return false
+	elseif plain == nil and hasHtml then
+		micro.InfoBar():Error("zettle: refusing to paste HTML with no plain text")
+		return false
+	end
+	if refuseBinary(plain) then
+		return false
+	end
+	-- let micro paste the plain text
+	return true
 end
 
 return {
