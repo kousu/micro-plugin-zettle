@@ -579,6 +579,126 @@ function ContinueList(bp)
 	return true
 end
 
+-- ── List nesting ─────────────────────────────────────────────────────────────
+
+-- Width in columns of a run of leading whitespace, expanding tabs.
+local function indentWidth(ws, tabsize)
+	local w = 0
+	for c in ws:gmatch(".") do
+		w = c == "\t" and (math.floor(w / tabsize) + 1) * tabsize or w + 1
+	end
+	return w
+end
+
+-- Parse line `y` of `buf`: its leading whitespace and width, and, when it is a
+-- list item, the column where the item's text starts.
+local function parseIndent(buf, y, tabsize)
+	local line = buf:Line(y)
+	local ws = line:match("^%s*")
+	local w = indentWidth(ws, tabsize)
+	local marker, space = line:sub(#ws + 1):match("^([-*+])( +)")
+	if not marker then
+		marker, space = line:sub(#ws + 1):match("^(%d+[.)])( +)")
+	end
+	return {
+		ws = ws,
+		width = w,
+		blank = #ws == #line,
+		content = marker and w + #marker + #space or nil,
+	}
+end
+
+-- Shift the list item at the cursor, with its continuation lines and nested
+-- items, so its marker sits at column `target(item, rows)`, which returns nil
+-- to leave it alone. Returns false when the cursor is not on a list item.
+local function shiftListItem(bp, target)
+	if not isMarkdown(bp) or bp.Buf.Type.Readonly or bp.Cursor:HasSelection() then
+		return false
+	end
+	local buf = bp.Buf
+	local tabsize = math.max(1, buf.Settings["tabsize"])
+	local y = bp.Cursor.Y
+	local item = parseIndent(buf, y, tabsize)
+	if not item.content then
+		return false
+	end
+	local to = target(item, y, tabsize)
+	if to == nil or to == item.width then
+		return true
+	end
+
+	-- The item's subtree: following lines indented deeper, and blank lines
+	-- between them (but not trailing ones).
+	local last = y
+	for i = y + 1, buf:LinesNum() - 1 do
+		local l = parseIndent(buf, i, tabsize)
+		if not l.blank then
+			if l.width <= item.width then
+				break
+			end
+			last = i
+		end
+	end
+
+	local delta = to - item.width
+	-- Always spaces: list nesting lines up with text columns (3 under "1. "),
+	-- which tabs can't express.
+	local function render(w)
+		return string.rep(" ", w)
+	end
+	local cx = bp.Cursor.X
+	for i = y, last do
+		local l = parseIndent(buf, i, tabsize)
+		if not l.blank then
+			local new = render(math.max(0, l.width + delta))
+			buf:Replace(buffer.Loc(0, i), buffer.Loc(#l.ws, i), new)
+			if i == y then
+				cx = math.max(#new, cx - #l.ws + #new)
+			end
+		end
+	end
+	bp.Cursor:GotoLoc(buffer.Loc(cx, y))
+	return true
+end
+
+-- IndentListItem nests the list item at the cursor under the item before it,
+-- lining its marker up with that item's text (2 columns under "- ", 3 under
+-- "1. "). Without an earlier item at the same level it does nothing.
+function IndentListItem(bp)
+	return shiftListItem(bp, function(item, y, tabsize)
+		for i = y - 1, 0, -1 do
+			local l = parseIndent(bp.Buf, i, tabsize)
+			if not l.blank and l.width <= item.width then
+				if l.width == item.width and l.content then
+					return l.content
+				end
+				return nil
+			end
+		end
+		return nil
+	end)
+end
+
+-- OutdentListItem moves the list item at the cursor out to its parent's
+-- marker column, or to the margin when there is no parent.
+function OutdentListItem(bp)
+	return shiftListItem(bp, function(item, y, tabsize)
+		if item.width == 0 then
+			return nil
+		end
+		for i = y - 1, 0, -1 do
+			local l = parseIndent(bp.Buf, i, tabsize)
+			if not l.blank and l.width < item.width then
+				if l.content then
+					return l.width
+				end
+				break
+			end
+		end
+		return 0
+	end)
+end
+
 -- Activate tries ToggleTodo first, then OpenLink.
 -- Bound to Ctrl-Space so one key handles both gestures.
 function Activate(bp)
@@ -712,6 +832,8 @@ function init()
 	-- Default keybinds; users can override in their bindings.json.
 	-- Markdown features
 	config.TryBindKey("Enter", "lua:zettle.Activate|lua:zettle.ContinueList|InsertNewline", false)
+	config.TryBindKey("Tab", "lua:zettle.IndentListItem|Autocomplete|IndentSelection|InsertTab", false)
+	config.TryBindKey("Backtab", "CycleAutocompleteBack|lua:zettle.OutdentListItem|OutdentSelection|OutdentLine", false)
 	config.TryBindKey(">", "lua:zettle.ToggleBlockquote", false)
 	config.TryBindKey("Ctrl-P", "lua:zettle.PreviewMarkdown", false)
 	-- Wiki features
