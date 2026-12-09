@@ -531,56 +531,6 @@ function ToggleBlockquote(bp)
 	return true
 end
 
--- Number of characters (not bytes) in a UTF-8 string, as buffer.Loc counts.
-local function utf8len(s)
-	return select(2, s:gsub("[^\128-\191]", ""))
-end
-
--- ContinueList starts a new list item when Enter is pressed in a Markdown
--- list item: same indentation (and blockquote prefix), same bullet, the next
--- number for ordered lists, and an unchecked box for task items. Pressing
--- Enter on an empty item removes its marker instead, ending the list.
-function ContinueList(bp)
-	if not isMarkdown(bp) or bp.Buf.Type.Readonly or bp.Cursor:HasSelection() then
-		return false
-	end
-	local y = bp.Cursor.Y
-	local line = bp.Buf:Line(y)
-	local indent, marker, space = line:match("^([%s>]*)([-*+])(%s+)")
-	local num, delim
-	if not indent then
-		indent, num, delim, space = line:match("^([%s>]*)(%d+)([.)])(%s+)")
-		if not indent then
-			return false
-		end
-		marker = num .. delim
-	end
-	local prefix = indent .. marker .. space
-	local box = line:sub(#prefix + 1):match("^%[[^%]][\128-\191]*%]%s+")
-	local full = prefix .. (box or "")
-	-- Only when the cursor is past the marker; otherwise a plain newline.
-	if bp.Cursor.X < utf8len(full) then
-		return false
-	end
-
-	-- Empty item: drop the marker, keeping the indentation, to end the list.
-	if line:sub(#full + 1):match("^%s*$") then
-		bp.Buf:Replace(buffer.Loc(0, y), buffer.Loc(utf8len(line), y), indent)
-		bp.Cursor:GotoLoc(buffer.Loc(utf8len(indent), y))
-		return true
-	end
-
-	if num then
-		marker = tostring(tonumber(num) + 1) .. delim
-	end
-	local new = indent .. marker .. space .. (box and "[ ] " or "")
-	bp.Buf:Insert(buffer.Loc(bp.Cursor.X, y), "\n" .. new)
-	bp.Cursor:GotoLoc(buffer.Loc(utf8len(new), y + 1))
-	return true
-end
-
--- ── List nesting ─────────────────────────────────────────────────────────────
-
 -- Width in columns of a run of leading whitespace, expanding tabs.
 local function indentWidth(ws, tabsize)
 	local w = 0
@@ -607,6 +557,104 @@ local function parseIndent(buf, y, tabsize)
 		content = marker and w + #marker + #space or nil,
 	}
 end
+
+-- Number of characters (not bytes) in a UTF-8 string, as buffer.Loc counts.
+local function utf8len(s)
+	return select(2, s:gsub("[^\128-\191]", ""))
+end
+
+-- ContinueList starts a new list item when Enter is pressed in a Markdown
+-- list item: same indentation (and blockquote prefix), same bullet, the next
+-- number for ordered lists, and an unchecked box for task items. Pressing
+-- Enter on an empty item removes its marker instead, ending the list.
+-- Split a list item's line into its prefix parts, or nil if it isn't one.
+local function listItem(line)
+	local indent, marker, space = line:match("^([%s>]*)([-*+])(%s+)")
+	local num, delim
+	if not indent then
+		indent, num, delim, space = line:match("^([%s>]*)(%d+)([.)])(%s+)")
+		if not indent then
+			return nil
+		end
+		marker = num .. delim
+	end
+	local prefix = indent .. marker .. space
+	local box = line:sub(#prefix + 1):match("^%[[^%]][\128-\191]*%]%s+")
+	return {
+		indent = indent, marker = marker, space = space, num = num, delim = delim,
+		box = box, full = prefix .. (box or ""),
+	}
+end
+
+-- The prefix for the item after `item`: the next number, an unchecked box.
+local function nextPrefix(item)
+	local marker = item.num and (tostring(tonumber(item.num) + 1) .. item.delim) or item.marker
+	return item.indent .. marker .. item.space .. (item.box and "[ ] " or "")
+end
+
+-- The list item that the continuation line `y` (indented `w` columns) belongs
+-- to: the nearest item above whose text starts at or before column `w`.
+local function owningItem(buf, y, w, tabsize)
+	for i = y - 1, 0, -1 do
+		local l = parseIndent(buf, i, tabsize)
+		if not l.blank then
+			if l.content and l.width < w and l.content <= w then
+				return listItem(buf:Line(i))
+			end
+			if l.width < w then
+				return nil
+			end
+		end
+	end
+	return nil
+end
+
+function ContinueList(bp)
+	if not isMarkdown(bp) or bp.Buf.Type.Readonly or bp.Cursor:HasSelection() then
+		return false
+	end
+	local buf = bp.Buf
+	local y = bp.Cursor.Y
+	local line = buf:Line(y)
+	local item = listItem(line)
+
+	if not item then
+		-- A blank continuation line of a multi-line item (Enter pressed twice
+		-- in the item): turn it into the next item.
+		local tabsize = math.max(1, buf.Settings["tabsize"])
+		local l = parseIndent(buf, y, tabsize)
+		if not l.blank or l.width == 0 then
+			return false
+		end
+		local owner = owningItem(buf, y, l.width, tabsize)
+		if not owner then
+			return false
+		end
+		local new = nextPrefix(owner)
+		buf:Replace(buffer.Loc(0, y), buffer.Loc(utf8len(line), y), new)
+		bp.Cursor:GotoLoc(buffer.Loc(utf8len(new), y))
+		return true
+	end
+
+	-- Only when the cursor is past the marker; otherwise a plain newline.
+	if bp.Cursor.X < utf8len(item.full) then
+		return false
+	end
+
+	-- Empty item: drop the marker, keeping the indentation, to end the list.
+	if line:sub(#item.full + 1):match("^%s*$") then
+		buf:Replace(buffer.Loc(0, y), buffer.Loc(utf8len(line), y), item.indent)
+		bp.Cursor:GotoLoc(buffer.Loc(utf8len(item.indent), y))
+		return true
+	end
+
+	local new = nextPrefix(item)
+	buf:Insert(buffer.Loc(bp.Cursor.X, y), "\n" .. new)
+	bp.Cursor:GotoLoc(buffer.Loc(utf8len(new), y + 1))
+	return true
+end
+
+-- ── List nesting ─────────────────────────────────────────────────────────────
 
 -- Shift the list item at the cursor, with its continuation lines and nested
 -- items, so its marker sits at column `target(item, rows)`, which returns nil
