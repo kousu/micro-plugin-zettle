@@ -121,38 +121,29 @@ local function isTextFile(path)
 	return true -- no extension → assume text
 end
 
--- Toggle the checkbox on `line` (0-based row `y` in `bp`).
--- Returns true if a change was made.
+-- Find the task checkbox in a "- [ ]" list item. Any single character in the
+-- brackets counts: " " is unchecked, anything else (x, X, *, -, ✓ …) checked,
+-- as Obsidian reads it. Returns the 1-based byte position of the "[" (also its
+-- 0-based column, as only ASCII precedes it) and the character, or nil.
+local function findCheckbox(line)
+	return line:match("^%s*-%s+()%[([^%]][\128-\191]*)%]")
+end
+
+-- Toggle the checkbox on `line` (0-based row `y` in `bp`): unchecked becomes
+-- "[x]", any checked mark becomes "[ ]". Returns true if a change was made.
 local function toggleTodoOnLine(bp, y)
 	if bp.Buf.Type.Readonly then
 		return false
 	end
-	local line = bp.Buf:Line(bp.Cursor.Y)
+	local pos, mark = findCheckbox(bp.Buf:Line(y))
+	if not pos then
+		return false
+	end
 	local savedX, savedY = bp.Cursor.X, bp.Cursor.Y
-
-	local function restore()
-		bp.Cursor:GotoLoc(buffer.Loc(savedX, savedY))
-	end
-
-	-- Unchecked: - [ ] …
-	local pos = line:find("%[ %]")
-	if pos and line:match("^%s*-%s+%[ %]") then
-		-- Lua pos is 1-based; buffer.Loc is 0-based.
-		-- "[ ]" spans columns (pos-1)..(pos+1) inclusive; end arg to Replace is exclusive → pos+2.
-		bp.Buf:Replace(buffer.Loc(pos - 1, y), buffer.Loc(pos + 2, y), "[x]")
-		restore()
-		return true
-	end
-
-	-- Checked: - [x] …
-	pos = line:find("%[x%]")
-	if pos and line:match("^%s*-%s+%[x%]") then
-		bp.Buf:Replace(buffer.Loc(pos - 1, y), buffer.Loc(pos + 2, y), "[ ]")
-		restore()
-		return true
-	end
-
-	return false
+	-- The box spans 0-based columns (pos-1)..(pos+1); Replace's end is exclusive.
+	bp.Buf:Replace(buffer.Loc(pos - 1, y), buffer.Loc(pos + 2, y), mark == " " and "[x]" or "[ ]")
+	bp.Cursor:GotoLoc(buffer.Loc(savedX, savedY))
+	return true
 end
 
 -- The 0-based byte offset in `line` of character column `x`, as
@@ -486,14 +477,14 @@ function PreviewMarkdown(bp)
 	shell.RunInteractiveShell("glow -p " .. quoteArg(bp.Buf.AbsPath), true, false)
 end
 
--- ToggleTodo toggles the TODO checkbox only when the cursor is within the [ ] / [x] characters.
+-- ToggleTodo toggles the TODO checkbox only when the cursor is within the [ ] / [x] (or any other mark) characters.
 function ToggleTodo(bp)
 	if not isMarkdown(bp) then
 		return false
 	end
 	local line = bp.Buf:Line(bp.Cursor.Y)
-	local chkPos = line:find("%[[ x]%]")
-	if not (chkPos and line:match("^%s*-%s+%[[ x]%]")) then
+	local chkPos = findCheckbox(line)
+	if not chkPos then
 		return false
 	end
 	-- checkbox occupies 0-based columns (chkPos-1)..(chkPos+1)
@@ -537,6 +528,54 @@ function ToggleBlockquote(bp)
 	-- Fallback: insert the character normally.
 	bp.Buf.EventHandler:Insert(buffer.Loc(bp.Cursor.X, bp.Cursor.Y), ">")
 	bp.Cursor:GotoLoc(buffer.Loc(bp.Cursor.X + 1, bp.Cursor.Y))
+	return true
+end
+
+-- Number of characters (not bytes) in a UTF-8 string, as buffer.Loc counts.
+local function utf8len(s)
+	return select(2, s:gsub("[^\128-\191]", ""))
+end
+
+-- ContinueList starts a new list item when Enter is pressed in a Markdown
+-- list item: same indentation (and blockquote prefix), same bullet, the next
+-- number for ordered lists, and an unchecked box for task items. Pressing
+-- Enter on an empty item removes its marker instead, ending the list.
+function ContinueList(bp)
+	if not isMarkdown(bp) or bp.Buf.Type.Readonly or bp.Cursor:HasSelection() then
+		return false
+	end
+	local y = bp.Cursor.Y
+	local line = bp.Buf:Line(y)
+	local indent, marker, space = line:match("^([%s>]*)([-*+])(%s+)")
+	local num, delim
+	if not indent then
+		indent, num, delim, space = line:match("^([%s>]*)(%d+)([.)])(%s+)")
+		if not indent then
+			return false
+		end
+		marker = num .. delim
+	end
+	local prefix = indent .. marker .. space
+	local box = line:sub(#prefix + 1):match("^%[[^%]][\128-\191]*%]%s+")
+	local full = prefix .. (box or "")
+	-- Only when the cursor is past the marker; otherwise a plain newline.
+	if bp.Cursor.X < utf8len(full) then
+		return false
+	end
+
+	-- Empty item: drop the marker, keeping the indentation, to end the list.
+	if line:sub(#full + 1):match("^%s*$") then
+		bp.Buf:Replace(buffer.Loc(0, y), buffer.Loc(utf8len(line), y), indent)
+		bp.Cursor:GotoLoc(buffer.Loc(utf8len(indent), y))
+		return true
+	end
+
+	if num then
+		marker = tostring(tonumber(num) + 1) .. delim
+	end
+	local new = indent .. marker .. space .. (box and "[ ] " or "")
+	bp.Buf:Insert(buffer.Loc(bp.Cursor.X, y), "\n" .. new)
+	bp.Cursor:GotoLoc(buffer.Loc(utf8len(new), y + 1))
 	return true
 end
 
@@ -591,9 +630,9 @@ function onMousePress(bp, me)
 	local line = bp.Buf:Line(bp.Cursor.Y)
 	local curX = byteCol(line, bp.Cursor.X)
 
-	-- 1. If the click landed on the [ ] / [x] characters, toggle the checkbox.
-	local chkPos = line:find("%[[ x]%]")
-	if chkPos and line:match("^%s*-%s+%[[ x]%]") then
+	-- 1. If the click landed on the [ ] / [x] (or any other mark) characters, toggle the checkbox.
+	local chkPos = findCheckbox(line)
+	if chkPos then
 		-- checkbox occupies 0-based columns (chkPos-1)..(chkPos+1)
 		if curX >= chkPos - 1 and curX <= chkPos + 1 then
 			toggleTodoOnLine(bp, y)
@@ -672,7 +711,7 @@ function init()
 
 	-- Default keybinds; users can override in their bindings.json.
 	-- Markdown features
-	config.TryBindKey("Enter", "lua:zettle.Activate|InsertNewline", false)
+	config.TryBindKey("Enter", "lua:zettle.Activate|lua:zettle.ContinueList|InsertNewline", false)
 	config.TryBindKey(">", "lua:zettle.ToggleBlockquote", false)
 	config.TryBindKey("Ctrl-P", "lua:zettle.PreviewMarkdown", false)
 	-- Wiki features

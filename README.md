@@ -36,6 +36,7 @@ Even without this this plugin adds the Markdown-friendly features.
 | Action | Default key | Description |
 |---|---|---|
 | `Activate` | `Enter`, mouse click | Follow links; Toggle `- [ ]` checkboxes |
+| `ContinueList` | `Enter` | In a list item, start the next item (same indent, bullet, next number, `[ ]`); on an empty item, end the list |
 | `ToggleTodo` | (none) | Toggle `- [ ]` checkboxes  |
 | `OpenLink` | (none) | Follow links |
 | `NavigateBack` | `Alt-Left` | Go back to the previously opened file |
