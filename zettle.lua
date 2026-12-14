@@ -128,7 +128,23 @@ local function toggleTodoOnLine(bp, y)
 	return false
 end
 
--- If `curX` (0-based column) sits inside a markdown link [text](path), return the path string.
+-- The 0-based byte offset in `line` of character column `x`, as
+-- bp.Cursor.X counts: the cursor counts characters, Lua strings count bytes.
+local function byteCol(line, x)
+	local n = 0
+	for i = 1, #line do
+		local b = line:byte(i)
+		if b < 128 or b >= 192 then
+			if n == x then
+				return i - 1
+			end
+			n = n + 1
+		end
+	end
+	return #line
+end
+
+-- If `curX` (0-based byte column) sits inside a markdown link [text](path), return the path string.
 -- Otherwise return nil.
 local function linkPathAtCol(line, curX)
 	local pos = 1
@@ -424,7 +440,7 @@ function OpenLink(bp)
 		return false
 	end
 	local line = bp.Buf:Line(bp.Cursor.Y)
-	local path = linkPathAtCol(line, bp.Cursor.X)
+	local path = linkPathAtCol(line, byteCol(line, bp.Cursor.X))
 	if path then
 		openPath(bp, path)
 		return true
@@ -496,8 +512,8 @@ function onMousePress(bp, me)
 	end
 
 	local y = bp.Cursor.Y
-	local curX = bp.Cursor.X
 	local line = bp.Buf:Line(bp.Cursor.Y)
+	local curX = byteCol(line, bp.Cursor.X)
 
 	-- 1. If the click landed on the [ ] / [x] characters, toggle the checkbox.
 	local chkPos = line:find("%[[ x]%]")
