@@ -10,11 +10,38 @@ local runtime = import("runtime")
 local filepath = import("filepath")
 local strings = import("strings")
 
+-- The vendored HTML-to-Markdown converter, markdownify (vendor/markdownify/),
+-- which bundles the HTML parser lusoup. micro only loads a plugin's
+-- top-level .lua files, so register their modules with package.preload, so
+-- that require("markdownify") loads them from the plugin directory without
+-- changing package.path.
+local MARKDOWNIFY_DIR = filepath.Join(config.ConfigDir, "plug", "zettle", "vendor", "markdownify")
+for _, module in ipairs({
+	"markdownify",
+	"markdownify.lusoup",
+	"markdownify.lusoup.dom",
+	"markdownify.lusoup.tokenizer",
+	"markdownify.lusoup.treebuilder",
+	"markdownify.lusoup.selector",
+	"markdownify.lusoup.entities",
+	"markdownify.lusoup.entity_table",
+}) do
+	if package.preload[module] == nil then
+		local path = module:gsub("%.", "/")
+		if module == "markdownify" or module == "markdownify.lusoup" then
+			path = path .. "/init"
+		end
+		package.preload[module] = function()
+			return assert(loadfile(filepath.Join(MARKDOWNIFY_DIR, path .. ".lua")))()
+		end
+	end
+end
+
 -- zettle's own modules, in lib/. micro runs every top-level .lua file as part
 -- of the plugin, so they live in a subfolder, and are registered with
 -- package.preload so that require() finds them without changing package.path.
 local LIB_DIR = filepath.Join(config.ConfigDir, "plug", "zettle", "lib")
-for _, name in ipairs({ "util", "media", "clipboard", "paste" }) do
+for _, name in ipairs({ "util", "media", "clipboard", "downloads", "base64", "paste" }) do
 	local module = "zettle." .. name
 	package.loaded[module] = nil -- so that `reload` picks up changes
 	package.preload[module] = function()
@@ -144,8 +171,58 @@ local function byteCol(line, x)
 	return #line
 end
 
--- If `curX` (0-based byte column) sits inside a markdown link [text](path), return the path string.
--- Otherwise return nil.
+-- Parse the inside of a markdown link's parentheses, starting at `pos` in
+-- `line`, just after the '(': a destination, either <...> or without spaces
+-- (with balanced parentheses), then an optional title in "...", '...' or
+-- (...). Returns the destination and the position of the closing ')', or nil.
+local function parseLinkTail(line, pos)
+	pos = line:find("%S", pos) or #line + 1
+	local dest
+	if line:sub(pos, pos) == "<" then
+		local close = line:find(">", pos + 1, true)
+		if not close then
+			return nil
+		end
+		dest, pos = line:sub(pos + 1, close - 1), close + 1
+	else
+		local start, depth = pos, 0
+		while pos <= #line do
+			local c = line:sub(pos, pos)
+			if c == "\\" then
+				pos = pos + 1
+			elseif c == "(" then
+				depth = depth + 1
+			elseif c == ")" then
+				if depth == 0 then
+					break
+				end
+				depth = depth - 1
+			elseif c:match("%s") then
+				break
+			end
+			pos = pos + 1
+		end
+		dest = line:sub(start, pos - 1)
+	end
+	pos = line:find("%S", pos) or #line + 1
+	local open = line:sub(pos, pos)
+	local close = ({ ['"'] = '"', ["'"] = "'", ["("] = ")" })[open]
+	if close then
+		-- a title, which can hold escaped closing quotes
+		pos = pos + 1
+		while pos <= #line and line:sub(pos, pos) ~= close do
+			pos = pos + (line:sub(pos, pos) == "\\" and 2 or 1)
+		end
+		pos = line:find("%S", pos + 1) or #line + 1
+	end
+	if line:sub(pos, pos) ~= ")" then
+		return nil
+	end
+	return dest, pos
+end
+
+-- If `curX` (0-based byte column) sits inside a markdown link [text](path) or
+-- [text](path "title"), return the path string. Otherwise return nil.
 local function linkPathAtCol(line, curX)
 	local pos = 1
 	while pos <= #line do
@@ -155,17 +232,16 @@ local function linkPathAtCol(line, curX)
 		end
 
 		-- The link syntax requires '(' immediately after ']'
-		if e + 1 <= #line and line:sub(e + 1, e + 1) == "(" then
-			local closePos = line:find(")", e + 2, true)
-			if closePos then
-				-- Full link span: columns (s-1)..(closePos-1) inclusive (0-based)
-				if curX >= s - 1 and curX <= closePos - 1 then
-					return line:sub(e + 2, closePos - 1)
-				end
-				pos = closePos + 1
-			else
-				pos = e + 1
+		local dest, closePos
+		if line:sub(e + 1, e + 1) == "(" then
+			dest, closePos = parseLinkTail(line, e + 2)
+		end
+		if closePos then
+			-- Full link span: columns (s-1)..(closePos-1) inclusive (0-based)
+			if curX >= s - 1 and curX <= closePos - 1 then
+				return dest
 			end
+			pos = closePos + 1
 		else
 			pos = e + 1
 		end
@@ -570,6 +646,11 @@ function preinit()
 end
 
 function init()
+	-- convert rich text to Markdown when pasting it with Ctrl-V
+	config.RegisterCommonOption("zettle", "convert-html", true)
+	-- download the media in pasted rich text beside the note
+	config.RegisterCommonOption("zettle", "download-media", false)
+
 	zettleRoot = findVaultRoot()
 	if zettleRoot ~= nil then
 		micro.Log("zettle vault: " .. zettleRoot)
