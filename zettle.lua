@@ -129,6 +129,12 @@ local function findCheckbox(line)
 	return line:match("^%s*-%s+()%[([^%]][\128-\191]*)%]")
 end
 
+-- Whether 0-based byte column `x` of `line` is on its checkbox's [ ] / [x].
+local function onCheckbox(line, x)
+	local pos, mark = findCheckbox(line)
+	return pos ~= nil and x >= pos - 1 and x <= pos + #mark
+end
+
 -- Toggle the checkbox on `line` (0-based row `y` in `bp`): unchecked becomes
 -- "[x]", any checked mark becomes "[ ]". Returns true if a change was made.
 local function toggleTodoOnLine(bp, y)
@@ -483,12 +489,7 @@ function ToggleTodo(bp)
 		return false
 	end
 	local line = bp.Buf:Line(bp.Cursor.Y)
-	local chkPos = findCheckbox(line)
-	if not chkPos then
-		return false
-	end
-	-- checkbox occupies 0-based columns (chkPos-1)..(chkPos+1)
-	if bp.Cursor.X < chkPos - 1 or bp.Cursor.X > chkPos + 1 then
+	if not onCheckbox(line, byteCol(line, bp.Cursor.X)) then
 		return false
 	end
 	return toggleTodoOnLine(bp, bp.Cursor.Y)
@@ -799,13 +800,9 @@ function onMousePress(bp, me)
 	local curX = byteCol(line, bp.Cursor.X)
 
 	-- 1. If the click landed on the [ ] / [x] (or any other mark) characters, toggle the checkbox.
-	local chkPos = findCheckbox(line)
-	if chkPos then
-		-- checkbox occupies 0-based columns (chkPos-1)..(chkPos+1)
-		if curX >= chkPos - 1 and curX <= chkPos + 1 then
-			toggleTodoOnLine(bp, y)
-			return false
-		end
+	if onCheckbox(line, curX) then
+		toggleTodoOnLine(bp, y)
+		return false
 	end
 
 	-- 2. If the click landed on a [text](path) link, open the target.
