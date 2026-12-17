@@ -610,6 +610,24 @@ local function owningItem(buf, y, w, tabsize)
 	return nil
 end
 
+-- The last line of the list item subtree starting at line `y`: following
+-- lines indented deeper than it, not counting trailing blank lines. Returns
+-- `y` when the item has no children.
+local function subtreeEnd(buf, y, tabsize)
+	local item = parseIndent(buf, y, tabsize)
+	local last = y
+	for i = y + 1, buf:LinesNum() - 1 do
+		local l = parseIndent(buf, i, tabsize)
+		if not l.blank then
+			if l.width <= item.width then
+				break
+			end
+			last = i
+		end
+	end
+	return last
+end
+
 function ContinueList(bp)
 	if not isMarkdown(bp) or bp.Buf.Type.Readonly or bp.Cursor:HasSelection() then
 		return false
@@ -646,6 +664,17 @@ function ContinueList(bp)
 	if line:sub(#item.full + 1):match("^%s*$") then
 		buf:Replace(buffer.Loc(0, y), buffer.Loc(utf8len(line), y), item.indent)
 		bp.Cursor:GotoLoc(buffer.Loc(utf8len(item.indent), y))
+		return true
+	end
+
+	-- At the end of an item that has nested children, a new item goes after
+	-- the whole subtree, as a sibling: the existing item is left alone.
+	local tabsize = math.max(1, buf.Settings["tabsize"])
+	local last = subtreeEnd(buf, y, tabsize)
+	if last > y and bp.Cursor.X == utf8len(line) then
+		local new = nextPrefix(item)
+		buf:Insert(buffer.Loc(utf8len(buf:Line(last)), last), "\n" .. new)
+		bp.Cursor:GotoLoc(buffer.Loc(utf8len(new), last + 1))
 		return true
 	end
 

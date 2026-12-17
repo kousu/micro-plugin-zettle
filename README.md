@@ -36,7 +36,7 @@ Even without this this plugin adds the Markdown-friendly features.
 | Action | Default key | Description |
 |---|---|---|
 | `Activate` | `Enter`, mouse click | Follow links; Toggle `- [ ]` checkboxes |
-| `ContinueList` | `Enter` | In a list item, start the next item (same indent, bullet, next number, `[ ]`); on an empty item, end the list |
+| `ContinueList` | `Enter` | In a list item, start the next item (same indent, bullet, next number, `[ ]`); on an empty item, end the list; at the end of an item with nested children, start the next item after all of them |
 | `IndentListItem` | `Tab` | On a list item's marker line, nest it (with its sub-items and continuation lines) under the item above, lined up with that item's text |
 | `OutdentListItem` | `Shift-Tab` | On a list item's marker line, move it (with its sub-items) out to its parent's level |
 | `ToggleTodo` | (none) | Toggle `- [ ]` checkboxes  |
